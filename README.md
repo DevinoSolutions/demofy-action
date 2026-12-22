@@ -32,7 +32,7 @@ the video.
 | --- | --- | --- | --- |
 | `api-key` | yes | | A Demofy API key (`dmf_...`) with the write permission. Pass it from a secret. |
 | `url` | yes | | The page to record. |
-| `prompt` | yes | | What the demo should show. Up to 500 characters on Free, 4000 on Pro. |
+| `prompt` | yes | | What the demo should show. Up to 500 characters on Free, 6000 on Pro. |
 | `quality` | no | free tier | `standard`, `high` or `ultra`. `high` and `ultra` need Pro. |
 | `format` | no | `desktop` | `desktop` or `mobile`. |
 | `capture-profile` | no | | `compact`: a smaller desktop viewport at the same output resolution. |
