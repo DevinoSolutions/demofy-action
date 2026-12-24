@@ -107,5 +107,75 @@ check "non-dmf key refused locally" 'grep -q "not a Demofy API key" "$LOG"'
 run_case bad-look dmf_success 1 INPUT_LOOK='[1]'
 check "look must be an object" 'grep -q "look must be a JSON object" "$LOG"'
 
+# ── Hostile API responses and unsafe endpoints ───────────────────────────────────────────────
+# The forged line would be read by the runner as an output of the step.
+forged() { grep -q '^video-path=/etc/forged' "$OUT"; }
+
+run_case evilcreate dmf_evilcreate 1
+check "newline in the created status refused" 'grep -q "unexpected job status" "$LOG"'
+check "no forged output line (create)" '! forged'
+
+run_case evilpoll dmf_evilpoll 1 DEMOFY_TIMEOUT_SECONDS=3
+check "newline in a polled status refused" 'grep -q "unexpected job status" "$LOG"'
+check "no forged output line (poll)" '! forged'
+
+run_case evilerror dmf_evilerror 1
+check "newline in errorCode refused" 'grep -q "unexpected error code" "$LOG"'
+check "no forged output line (errorCode)" '! forged'
+
+run_case evilshare dmf_evilshare 1
+check "newline in shareUrl refused" 'grep -q "share link that is not a single-line https URL" "$LOG"'
+check "no forged output line (shareUrl)" '! forged'
+check "nothing was downloaded" '[[ -z $(output video-path) ]]'
+
+run_case dollarshare dmf_dollarshare 1
+check "shell metacharacters in shareUrl refused" 'grep -q "share link that is not a single-line https URL" "$LOG"'
+check "the metacharacter value was not written" '! grep -q "touch" "$OUT"'
+
+run_case traversal dmf_traversal 1
+check "path segments in the job id refused" 'grep -q "unexpected job id" "$LOG"'
+check "no job-id output" '[[ -z $(output job-id) ]]'
+check "nothing written outside the job directory" '[[ ! -e "$TMP/escape.mp4" && ! -e "$TMP/../escape.mp4" ]]'
+
+printf 'not a video\n' >"$TMP/secret.txt"
+run_case fileurl dmf_fileurl 1
+check "file:// download URL refused" 'grep -q "download link that is not a single-line https URL" "$LOG"'
+check "the local file was not copied" '[[ -z $(output video-path) && ! -e "$TMP/demofy-job-fileurl/demofy-job-fileurl.mp4" ]]'
+
+run_case oversize dmf_success 1 DEMOFY_MAX_VIDEO_BYTES=100
+check "a video over the size limit is refused" 'grep -q "Could not download the video" "$LOG"'
+check "no video-path for an oversize video" '[[ -z $(output video-path) ]]'
+
+for bad_url in http://example.invalid ftp://example.invalid file:///etc/passwd \
+  https://app.demofy.io@example.invalid http://127.0.0.1.example.invalid "https://exa mple.invalid"; do
+  run_case "base-url-$(printf '%s' "$bad_url" | tr -c 'A-Za-z0-9' '_')" dmf_success 1 INPUT_BASE_URL="$bad_url"
+  check "base-url '$bad_url' refused before any request" 'grep -q "base-url must" "$LOG" && [[ -z $(output job-id) ]]'
+done
+
+# curl is wrapped to record its flags; the wrapper then runs the real curl.
+mkdir -p "$TMP/bin"
+cat >"$TMP/bin/curl" <<'EOS'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$CURL_LOG"
+exec "$REAL_CURL" "$@"
+EOS
+chmod +x "$TMP/bin/curl"
+REAL_CURL="$(command -v curl)"
+
+: >"$TMP/curl-https.log"
+run_case https-flags dmf_success 1 INPUT_BASE_URL=https://127.0.0.1:9 PATH="$TMP/bin:$PATH" \
+  CURL_LOG="$TMP/curl-https.log" REAL_CURL="$REAL_CURL"
+check "https base-url: API calls allow only https" \
+  'grep -q -- "--proto =https --proto-redir =https" "$TMP/curl-https.log"'
+
+: >"$TMP/curl-dl.log"
+run_case download-flags dmf_success 0 PATH="$TMP/bin:$PATH" CURL_LOG="$TMP/curl-dl.log" REAL_CURL="$REAL_CURL"
+check "the download is size and time limited" \
+  'grep -- "files/job-success.mp4" "$TMP/curl-dl.log" | grep -q -- "--max-filesize" && grep -- "files/job-success.mp4" "$TMP/curl-dl.log" | grep -q -- "--max-time"'
+check "the download restricts protocols" \
+  'grep -- "files/job-success.mp4" "$TMP/curl-dl.log" | grep -q -- "--proto =http,https --proto-redir =http,https"'
+check "the download carries no Authorization header" \
+  '! grep -- "files/job-success.mp4" "$TMP/curl-dl.log" | grep -qi -- "authorization\|auth-header"'
+
 echo "$PASS checks passed, $FAILED failed"
 ((FAILED == 0))
