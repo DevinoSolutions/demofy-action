@@ -1,0 +1,15 @@
+# Secrets and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs, caches and editor files
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+
+# Downloaded demo videos and test scratch
+*.mp4

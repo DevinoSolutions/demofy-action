@@ -19,13 +19,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: shellcheck
         run: shellcheck scripts/*.sh tests/*.sh
       - name: actionlint
+        # A pinned release archive, checked against its SHA-256, instead of a downloaded script.
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
-          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12
-          ./actionlint -color
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -sSfL --proto '=https' --proto-redir '=https' -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  ${archive}" | sha256sum --check --strict -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
 
   test:
     strategy:
@@ -35,7 +44,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Mocked API suite
         shell: bash
         run: bash tests/run.sh
@@ -45,14 +54,14 @@ jobs:
   action:
     # The action itself (uses: ./) against the mock: inputs, outputs, the MP4 and a refusal.
     # The artifact upload runs only on a manual dispatch: org CI must not depend on GitHub
-    # artifact storage (quota, T-8322).
+    # artifact storage (quota).
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       DEMOFY_POLL_INITIAL: 1
       DEMOFY_POLL_MAX: 1
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Start the mock API
         run: |
           mkdir -p "$RUNNER_TEMP/mock"

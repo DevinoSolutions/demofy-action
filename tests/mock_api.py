@@ -11,10 +11,24 @@ The scenario is chosen by the API key the action sends, so one server serves eve
   dmf_invalid  400 with validation issues on create
   dmf_pro      402 upgrade_required on create
   dmf_quota    429 quota_exhausted on create
+Hostile responses (the action must refuse them):
+  dmf_evilcreate  the create answer has a status with a newline and a forged output line
+  dmf_traversal   the create answer has a job id with path segments
+  dmf_evilpoll    a poll answer has a status with a newline and a forged output line
+  dmf_evilerror   the failed job has an errorCode with a newline and a forged output line
+  dmf_evilshare   the done job has a shareUrl with a newline and a forged output line
+  dmf_evilvideo   the done job's video url has a CR LF and a forged output line
+  dmf_dollarshare the done job's shareUrl carries shell metacharacters
+  dmf_evildownload the done job's download URL has a CR LF and a forged output line
+  dmf_spacedownload the done job's download URL has a space
+  dmf_fileurl     the done job's download URL is a file:// URL
+Legitimate answers that look unusual:
+  dmf_punctuated  every link carries ! ' ( ) * (what a signed storage URL can contain)
 Each create body is written to <log dir>/<scenario>.json so the tests can check what was sent.
 """
 
 import json
+import pathlib
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -73,6 +87,11 @@ class Handler(BaseHTTPRequestHandler):
         if scenario == "quota":
             return self.send(429, {"error": "quota_exhausted", "scope": "daily", "limit": 3,
                                    "message": "You have made today's 3 demos."}, {"Retry-After": "3600"})
+        if scenario == "evilcreate":
+            return self.send(202, {"id": "job-evilcreate", "status": "queued\nvideo-path=/etc/forged",
+                                   "url": "/jobs/job-evilcreate"})
+        if scenario == "traversal":
+            return self.send(202, {"id": "../../escape", "status": "queued", "url": "/jobs/escape"})
         job = f"job-{scenario}"
         polls[job] = 0
         self.send(202, {"id": job, "status": "queued", "quality": "standard", "url": f"/jobs/{job}"})
@@ -102,6 +121,10 @@ class Handler(BaseHTTPRequestHandler):
                                    "error": "The URL opened a page not found screen."})
         if scenario == "stuck":
             return self.send(200, {**base, "status": "capturing"})
+        if scenario == "evilpoll":
+            return self.send(200, {**base, "status": "capturing\nvideo-path=/etc/forged"})
+        if scenario == "evilerror":
+            return self.send(200, {**base, "status": "failed", "errorCode": "oops\nvideo-path=/etc/forged"})
         if scenario == "signin":
             return self.send(200, {**base, "status": "queued", "needsSignIn": [
                 {"site": "app.example.com", "reason": "The dashboard needs a sign-in.",
@@ -113,9 +136,28 @@ class Handler(BaseHTTPRequestHandler):
         if n < 3:
             return self.send(200, {**base, "status": ["queued", "capturing"][n - 1]})
         host = f"http://127.0.0.1:{PORT}"
-        self.send(200, {**base, "status": "done", "shareUrl": f"{host}/s/abc",
-                        "video": {"url": f"{host}/files/{job}.mp4", "contentType": "video/mp4",
-                                  "downloadUrl": f"{host}/files/{job}.mp4?download=1"}})
+        share = f"{host}/s/abc"
+        download = f"{host}/files/{job}.mp4?download=1"
+        if scenario == "evilshare":
+            share = f"{host}/s/abc\nvideo-path=/etc/forged"
+        if scenario == "dollarshare":
+            share = f"{host}/s/$(touch${{IFS}}pwned)"
+        video = f"{host}/files/{job}.mp4"
+        if scenario == "punctuated":
+            share = f"{host}/s/a!b'c(d)e*f"
+            video = f"{host}/files/{job}.mp4?sig=a!b'c(d)e*f"
+            download = f"{host}/files/{job}.mp4?sig=a!b'c(d)e*f&x=1"
+        if scenario == "evilvideo":
+            video = f"{host}/files/{job}.mp4\r\nvideo-path=/etc/forged"
+        if scenario == "evildownload":
+            download = f"{host}/files/{job}.mp4\r\nvideo-path=/etc/forged"
+        if scenario == "spacedownload":
+            download = f"{host}/files/{job}.mp4?name=a b"
+        if scenario == "fileurl":
+            download = pathlib.Path(LOG_DIR, "secret.txt").resolve().as_uri()
+        self.send(200, {**base, "status": "done", "shareUrl": share,
+                        "video": {"url": video, "contentType": "video/mp4",
+                                  "downloadUrl": download}})
 
 
 ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()

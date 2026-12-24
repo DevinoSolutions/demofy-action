@@ -50,7 +50,8 @@ the video.
 | `upload-artifact` | no | `true` | Upload the MP4 to the run. |
 | `artifact-name` | no | `demofy-<job-id>` | File and artifact name for the MP4, without `.mp4`. |
 | `retention-days` | no | repository default | Days to keep the artifact, 1 to 90. |
-| `base-url` | no | `https://app.demofy.io` | The Demofy app origin. |
+| `base-url` | no | `https://app.demofy.io` | The Demofy app origin. Must be `https://`; plain `http://` is accepted only for `localhost`, `127.0.0.1` and `[::1]` (for testing against a local mock). The API key is sent to this origin, so the step warns when the host is not `demofy.io`. |
+| `max-video-bytes` | no | `1073741824` | The largest video to download, in bytes (default 1 GiB). A larger video fails the step; the job stays available in Demofy. The download is also limited to 10 minutes. |
 
 ## Outputs
 
@@ -171,6 +172,20 @@ every push.
 - The key is masked in the log and never passed on the command line: curl reads the
   `Authorization` header from a private temporary file that is deleted when the step ends.
 - Only keys that start with `dmf_` are sent; anything else stops the step before any request.
+- `base-url` must be an `https://` origin (plain `http://` only for `localhost`, `127.0.0.1` and
+  `[::1]`). curl is limited to https for the API and for the download, including redirects.
+- Values the API returns are checked before they are used: the job id (letters, digits, `_`, `-`),
+  the status, the error code and the page path must be plain single-line values, and the download
+  URL must be `https://` with a host name and no spaces or control characters (anything else a
+  signed storage URL contains, such as `! ' ( ) *`, is accepted). A value that fails these checks
+  stops the step, so nothing the API sends can add step outputs or move the video outside the
+  runner's temp directory. The `video-url` and `share-url` outputs and the step summary only report
+  links and never fail the step: characters that cannot go into an output as they are are
+  percent-encoded (`! ' ( ) *` quietly; line breaks, `$`, spaces and similar with a warning). The download is capped at
+  `max-video-bytes` (1 GiB by default) and 10 minutes.
+- Not covered: the download follows https links wherever the API points them, including an https
+  address inside a private network and a redirect to one, so on a self-hosted runner treat the Demofy
+  API (and `base-url`) as trusted.
 - The signed `video-url` is valid for 7 days and the step summary shows it, so anyone who can read
   the run can download the video for that long. The artifact follows your repository's retention.
 
@@ -187,4 +202,5 @@ bash tests/run.sh   # the action's script against a local mock of the Demofy API
 ```
 
 `shellcheck` and `actionlint` run in CI, with the mock suite, an end-to-end run of the action
-(`uses: ./`) against the mock, and its refusal path.
+(`uses: ./`) against the mock, and its refusal path. `actionlint` comes from a pinned release archive
+whose SHA-256 is checked, and third-party actions are pinned to commit SHAs.
