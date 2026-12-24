@@ -17,8 +17,13 @@ Hostile responses (the action must refuse them):
   dmf_evilpoll    a poll answer has a status with a newline and a forged output line
   dmf_evilerror   the failed job has an errorCode with a newline and a forged output line
   dmf_evilshare   the done job has a shareUrl with a newline and a forged output line
+  dmf_evilvideo   the done job's video url has a CR LF and a forged output line
   dmf_dollarshare the done job's shareUrl carries shell metacharacters
+  dmf_evildownload the done job's download URL has a CR LF and a forged output line
+  dmf_spacedownload the done job's download URL has a space
   dmf_fileurl     the done job's download URL is a file:// URL
+Legitimate answers that look unusual:
+  dmf_punctuated  every link carries ! ' ( ) * (what a signed storage URL can contain)
 Each create body is written to <log dir>/<scenario>.json so the tests can check what was sent.
 """
 
@@ -137,10 +142,21 @@ class Handler(BaseHTTPRequestHandler):
             share = f"{host}/s/abc\nvideo-path=/etc/forged"
         if scenario == "dollarshare":
             share = f"{host}/s/$(touch${{IFS}}pwned)"
+        video = f"{host}/files/{job}.mp4"
+        if scenario == "punctuated":
+            share = f"{host}/s/a!b'c(d)e*f"
+            video = f"{host}/files/{job}.mp4?sig=a!b'c(d)e*f"
+            download = f"{host}/files/{job}.mp4?sig=a!b'c(d)e*f&x=1"
+        if scenario == "evilvideo":
+            video = f"{host}/files/{job}.mp4\r\nvideo-path=/etc/forged"
+        if scenario == "evildownload":
+            download = f"{host}/files/{job}.mp4\r\nvideo-path=/etc/forged"
+        if scenario == "spacedownload":
+            download = f"{host}/files/{job}.mp4?name=a b"
         if scenario == "fileurl":
             download = pathlib.Path(LOG_DIR, "secret.txt").resolve().as_uri()
         self.send(200, {**base, "status": "done", "shareUrl": share,
-                        "video": {"url": f"{host}/files/{job}.mp4", "contentType": "video/mp4",
+                        "video": {"url": video, "contentType": "video/mp4",
                                   "downloadUrl": download}})
 
 

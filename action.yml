@@ -87,6 +87,10 @@ inputs:
     description: The Demofy app origin.
     required: false
     default: https://app.demofy.io
+  max-video-bytes:
+    description: The largest video to download, in bytes. A larger video fails the step (the job is still in Demofy). The default is 1 GiB.
+    required: false
+    default: "1073741824"
 
 outputs:
   job-id:
@@ -140,6 +144,7 @@ runs:
         INPUT_TIMEOUT_MINUTES: ${{ inputs.timeout-minutes }}
         INPUT_ARTIFACT_NAME: ${{ inputs.artifact-name }}
         INPUT_BASE_URL: ${{ inputs.base-url }}
+        INPUT_MAX_VIDEO_BYTES: ${{ inputs.max-video-bytes }}
 
     - id: upload
       if: ${{ inputs.upload-artifact == 'true' && steps.demofy.outputs.video-path != '' }}

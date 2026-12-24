@@ -13,8 +13,9 @@ SUMMARY_FILE="${GITHUB_STEP_SUMMARY:-/dev/null}"
 POLL_INITIAL="${DEMOFY_POLL_INITIAL:-10}"
 POLL_MAX="${DEMOFY_POLL_MAX:-30}"
 MAX_CONSECUTIVE_ERRORS=5
-# The largest video the action downloads (1 GiB). DEMOFY_MAX_VIDEO_BYTES is a test seam.
-MAX_VIDEO_BYTES="${DEMOFY_MAX_VIDEO_BYTES:-1073741824}"
+# The largest video the action downloads: the max-video-bytes input, 1 GiB by default.
+# DEMOFY_MAX_VIDEO_BYTES is a test seam that wins over the input.
+MAX_VIDEO_BYTES="${DEMOFY_MAX_VIDEO_BYTES:-${INPUT_MAX_VIDEO_BYTES:-1073741824}}"
 
 # A workflow command carries one line: escape what would end or corrupt it.
 fail() {
@@ -46,14 +47,43 @@ valid_job_id() { [[ "$1" =~ ^[A-Za-z0-9_-]{1,128}$ ]]; }
 valid_status() { [[ "$1" =~ ^[A-Za-z][A-Za-z0-9_-]{0,63}$ ]]; }
 valid_error_code() { [[ "$1" =~ ^[A-Za-z0-9_.-]{1,64}$ ]]; }
 valid_path() { [[ "$1" =~ ^/$URL_TAIL$ && ${#1} -le 2048 ]]; }
-# An absolute URL: https, or http to a loopback host when the base-url is a loopback (tests).
-valid_url() {
-  local https_re="^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#]$URL_TAIL)?$"
-  local loopback_re="^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?([/?#]$URL_TAIL)?$"
-  ((${#1} <= 4096)) || return 1
+# The URL the video is downloaded from. It goes only to curl (--url, never a shell), so the checks are
+# the ones that matter for that: https (http to a loopback host when the base-url is a loopback, in
+# tests), a plain host name with an optional port, and no whitespace or control character anywhere.
+# Characters that real signed storage URLs use, such as ! ' ( ) * and percent escapes, are fine.
+valid_download_url() {
+  local https_re="^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?([/?#][^[:space:][:cntrl:]]*)?$"
+  local loopback_re="^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?([/?#][^[:space:][:cntrl:]]*)?$"
+  ((${#1} <= 8192)) || return 1
   [[ "$1" =~ $https_re ]] && return 0
   [[ "$LOOPBACK_HTTP" == true && "$1" =~ $loopback_re ]]
 }
+
+# A link from the API that is only reported (the video-url and share-url outputs and the summary): it
+# is never fetched and must never fail the step. Percent-encode every byte outside URL characters, so
+# the value is always one plain line that cannot carry a line break, a quote or a shell expansion.
+# Characters real signed URLs contain ! ' ( ) * are encoded too (an equivalent form of the same URL).
+LINK_SAFE_RE="^[A-Za-z0-9._~:/?#@&+,=%-]*$"
+LINK_SUBDELIM_RE="^[A-Za-z0-9._~:/?#@&+,=%!'()*-]*$"
+encode_link() {
+  local value="$1" out="" char i LC_ALL=C
+  if [[ "$value" =~ $LINK_SAFE_RE ]]; then
+    printf '%s' "$value"
+    return 0
+  fi
+  for ((i = 0; i < ${#value}; i++)); do
+    char="${value:i:1}"
+    case "$char" in
+      [A-Za-z0-9._~:/?#@\&+,=%-]) out+="$char" ;;
+      *) out+="$(printf '%%%02X' "'$char")" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+[[ "$MAX_VIDEO_BYTES" =~ ^[0-9]{1,15}$ ]] || fail "max-video-bytes must be a whole number of bytes, got '$MAX_VIDEO_BYTES'."
+MAX_VIDEO_BYTES=$((10#$MAX_VIDEO_BYTES))
+((MAX_VIDEO_BYTES >= 1)) || fail "max-video-bytes must be at least 1."
 
 for tool in curl jq; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is required on the runner."
@@ -309,13 +339,18 @@ done
 VIDEO_URL="$(json '.video.url // empty')"
 DOWNLOAD_URL="$(json '.video.downloadUrl // .video.url // empty')"
 SHARE_URL="$(json '.shareUrl // empty')"
-[[ -z "$VIDEO_URL" ]] || valid_url "$VIDEO_URL" || fail "Job $JOB_ID returned a video link that is not a single-line https URL."
-[[ -z "$DOWNLOAD_URL" ]] || valid_url "$DOWNLOAD_URL" || fail "Job $JOB_ID returned a download link that is not a single-line https URL."
-[[ -z "$SHARE_URL" ]] || valid_url "$SHARE_URL" || fail "Job $JOB_ID returned a share link that is not a single-line https URL."
+# The video and share links are only reported: they are written as one safe line, never refused.
+for link in VIDEO_URL SHARE_URL; do
+  if [[ -n "${!link}" && ! "${!link}" =~ $LINK_SUBDELIM_RE ]]; then
+    echo "::warning title=Demofy::The $link returned for job $JOB_ID has characters that cannot go into an output as they are (for example a line break); they were percent-encoded."
+  fi
+  printf -v "$link" '%s' "$(encode_link "${!link}")"
+done
 set_output status "done"
 set_output video-url "$VIDEO_URL"
 set_output share-url "$SHARE_URL"
 [[ -n "$DOWNLOAD_URL" ]] || fail "Job $JOB_ID is done but has no video URL."
+valid_download_url "$DOWNLOAD_URL" || fail "Job $JOB_ID returned a download link that is not an https URL on one line without spaces, so it was not downloaded. The video is still in Demofy: $PAGE_URL"
 
 # The file stays inside the runner's temp directory: the job id and the artifact name are both
 # checked above and cannot carry a path separator.
@@ -330,7 +365,7 @@ esac
 mkdir -p "$OUT_DIR"
 # A signed storage URL: no Authorization header goes with it. Only https is followed (http for a
 # loopback base-url in tests), and the size and time are capped.
-curl -fsSL --retry 3 --connect-timeout 15 --max-time 600 --max-filesize "$MAX_VIDEO_BYTES" \
+curl -fsSL -g --retry 3 --connect-timeout 15 --max-time 600 --max-filesize "$MAX_VIDEO_BYTES" \
   --proto "$CURL_PROTO" --proto-redir "$CURL_PROTO" -o "$VIDEO_PATH" --url "$DOWNLOAD_URL" ||
   fail "Could not download the video of job $JOB_ID."
 VIDEO_BYTES="$(wc -c <"$VIDEO_PATH" | tr -d ' ')"
